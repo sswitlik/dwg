@@ -10,6 +10,16 @@ Open `index.html` in a current browser. An internet connection is needed to load
 3. Show or hide layers. Select a layer to list its objects, and an object to zoom to it.
 4. **Save DXF** keeps the result. Open that file again to restore the layout and hidden layers.
 
+## Deploy to GitHub Pages
+
+`.github/workflows/pages.yml` publishes `index.html` on every push to `main`.
+
+1. In the repository, open **Settings → Pages** and set **Source** to **GitHub Actions**.
+2. Merge to `main`, or run **Deploy to GitHub Pages** from the **Actions** tab.
+
+A private repository needs a paid GitHub plan for Pages. The published page and its source code are
+normally visible to anyone with the address.
+
 ## Limits of this version
 
 - Unsupported objects are skipped and listed at the bottom of the window.

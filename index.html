@@ -11,7 +11,7 @@
 -->
 <style>
   * { box-sizing: border-box; }
-  body { margin: 0; height: 100vh; display: flex; flex-direction: column; font: 13px system-ui, sans-serif; color: #222; }
+  body { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: column; font: 13px system-ui, sans-serif; color: #222; }
   header { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-bottom: 1px solid #ccc; }
   header #status { margin-left: auto; color: #555; }
   main { flex: 1; display: grid; grid-template-columns: 220px 1fr 260px; min-height: 0; }
@@ -25,7 +25,8 @@
   .list .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .muted { color: #777; }
   .swatch { width: 10px; height: 10px; border: 1px solid #888; flex: none; }
-  .tools { display: flex; gap: 6px; padding: 6px 10px; }
+  .tools { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 10px; }
+  button[aria-pressed="true"] { background: #cfe2ff; }
   #stage { position: relative; min-width: 0; background: #1e2126; }
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
   #hint { position: absolute; inset: 0; display: grid; place-items: center; color: #aab; pointer-events: none; text-align: center; }
@@ -33,6 +34,12 @@
   dialog { border: 1px solid #aaa; border-radius: 6px; min-width: 300px; }
   dialog button { display: block; width: 100%; margin: 4px 0; padding: 6px; text-align: left; }
   [hidden] { display: none !important; }
+  @media (max-width: 800px) {
+    header { flex-wrap: wrap; }
+    main { grid-template-columns: 1fr 1fr; grid-template-rows: 3fr 2fr; }
+    #stage { grid-area: 1 / 1 / 2 / 3; }
+    main aside { border-top: 1px solid #ccc; }
+  }
 </style>
 </head>
 <body>
@@ -45,7 +52,7 @@
 <main>
   <aside>
     <h2>Layers</h2>
-    <div class="tools"><button id="showAll">Show all</button><button id="hideAll">Hide all</button></div>
+    <div class="tools"><button id="showAll">Show all</button><button id="hideAll">Hide all</button><button id="filterEmpty" aria-pressed="false" title="List only layers that have objects">Hide empty</button></div>
     <ul class="list" id="layers"></ul>
   </aside>
   <div id="stage"><canvas id="canvas"></canvas><div id="hint">Open a DWG file, or a DXF saved by this app.<br>Files stay on your computer.</div></div>
@@ -322,7 +329,7 @@ class SceneBuilder {
   }
 
   viewportView(viewport, items) {
-    const off = viewport.activeStatus === 0 || (viewport.status & cad.ViewportStatusFlags.CurrentlyAlwaysDisabled);
+    const off = viewport.activeStatus === 0 || (viewport.status & cad.ViewportStatusFlags.ViewportOff);
     if (off) return null;
     const dir = viewport.viewDirection;
     if (Math.abs(dir.x) > 1e-6 || Math.abs(dir.y) > 1e-6 || dir.z < 0) {
@@ -330,6 +337,10 @@ class SceneBuilder {
       return null;
     }
     const scale = viewport.height / viewport.viewHeight;
+    if (!(scale > 0 && Number.isFinite(scale))) {
+      this.report.add('A viewport with an invalid size was not drawn');
+      return null;
+    }
     const matrix = Affine.translate(viewport.center.x, viewport.center.y)
       .then(Affine.scale(scale, scale))
       .then(Affine.translate(-viewport.viewCenter.x, -viewport.viewCenter.y))
@@ -581,9 +592,28 @@ class CanvasView {
     this.draw();
   }
 
-  setScene(scene) { this.scene = scene; this.selected = null; this.fit(scene.bounds); }
+  setScene(scene) { this.scene = scene; this.selected = null; this.fit(); }
 
-  fit(bounds = this.scene?.bounds) {
+  isVisible(shape, view) {
+    return this.scene.layers.get(shape.layer)?.visible !== false && !view.frozen.has(shape.layer);
+  }
+
+  /** Area covered by the shapes on layers that are switched on. */
+  visibleBounds() {
+    const total = new Bounds();
+    for (const view of this.scene?.views ?? []) {
+      const area = new Bounds();
+      for (const item of view.items) {
+        for (const shape of item.shapes) {
+          if (this.isVisible(shape, view)) area.merge(shape.bounds.transformed(view.matrix));
+        }
+      }
+      total.merge(view.clip ? area.intersection(view.clip) : area);
+    }
+    return total;
+  }
+
+  fit(bounds = this.visibleBounds()) {
     if (!bounds || bounds.empty) { this.draw(); return; }
     const w = Math.max(bounds.maxX - bounds.minX, 1e-6), h = Math.max(bounds.maxY - bounds.minY, 1e-6);
     this.camera = {
@@ -617,7 +647,6 @@ class CanvasView {
     c.clearRect(0, 0, this.canvas.width, this.canvas.height);
     if (!this.scene) return;
     const screen = Affine.scale(ratio, ratio).then(this.screenMatrix());
-    const visible = name => this.scene.layers.get(name)?.visible !== false;
     for (const highlight of [false, true]) {
       if (highlight && !this.selected) break;
       for (const view of this.scene.views) {
@@ -633,7 +662,7 @@ class CanvasView {
         for (const item of highlight ? [this.selected] : view.items) {
           if (highlight && !view.items.includes(item)) continue;
           for (const shape of item.shapes) {
-            if (visible(shape.layer) && !view.frozen.has(shape.layer)) this.drawShape(shape, matrix, ratio, highlight);
+            if (this.isVisible(shape, view)) this.drawShape(shape, matrix, ratio, highlight);
           }
         }
         c.restore();
@@ -686,7 +715,7 @@ const element = (tag, props = {}, ...children) => {
 };
 
 class LayerPanel {
-  constructor(list, { onToggle, onSelect }) { Object.assign(this, { list, onToggle, onSelect, layers: [], selected: null }); }
+  constructor(list, { onToggle, onSelect }) { Object.assign(this, { list, onToggle, onSelect, layers: [], selected: null, hideEmpty: false }); }
 
   show(layers) {
     this.layers = [...layers.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
@@ -700,8 +729,16 @@ class LayerPanel {
     this.onToggle();
   }
 
+  /** Only shortens the list; the drawing does not change. */
+  toggleEmpty() {
+    this.hideEmpty = !this.hideEmpty;
+    this.render();
+    return this.hideEmpty;
+  }
+
   render() {
-    this.list.replaceChildren(...this.layers.map(layer => {
+    const listed = this.hideEmpty ? this.layers.filter(layer => layer.items.length) : this.layers;
+    this.list.replaceChildren(...listed.map(layer => {
       const box = element('input', { type: 'checkbox', checked: layer.visible, title: 'Show or hide' });
       box.addEventListener('click', e => e.stopPropagation());
       box.addEventListener('change', () => { layer.visible = box.checked; this.onToggle(); });
@@ -768,7 +805,7 @@ class App {
       onSelect: item => { this.view.selected = item; this.view.zoomTo(item); },
     });
     this.layers = new LayerPanel($('layers'), {
-      onToggle: () => this.view.draw(),
+      onToggle: () => { this.view.draw(); this.updateHint(); },
       onSelect: layer => { this.view.selected = null; this.objects.show(layer); this.view.draw(); },
     });
     $('file').addEventListener('change', e => {
@@ -779,10 +816,20 @@ class App {
     $('save').addEventListener('click', () => this.save());
     $('showAll').addEventListener('click', () => this.layers.setAll(true));
     $('hideAll').addEventListener('click', () => this.layers.setAll(false));
+    $('filterEmpty').addEventListener('click', e => e.target.setAttribute('aria-pressed', this.layers.toggleEmpty()));
     $('layoutDialog').addEventListener('cancel', e => e.preventDefault());
   }
 
   status(text) { $('status').textContent = text; }
+
+  updateHint() {
+    const scene = this.view.scene;
+    if (!scene) return;
+    const reason = scene.bounds.empty ? 'Nothing could be drawn for this layout.'
+      : this.view.visibleBounds().empty ? 'All layers with objects are switched off.' : '';
+    $('hint').textContent = reason;
+    $('hint').hidden = !reason;
+  }
 
   chooseLayout(choices) {
     const dialog = $('layoutDialog');
@@ -812,18 +859,18 @@ class App {
       new Purger(doc, choice, report).run();
       const scene = new SceneBuilder(report).build(doc, choice);
 
+      this.current = { document: doc, scene, choice, fileName: file.name, size: file.size };
       if (saved) {
         for (const layer of scene.layers.values()) layer.visible = !saved.hidden.includes(layer.name);
       }
-
-      this.current = { document: doc, scene, choice, fileName: file.name, size: file.size };
       this.view.setScene(scene);
       this.layers.show(scene.layers);
       this.objects.clear();
-      $('hint').hidden = !scene.bounds.empty;
-      if (scene.bounds.empty) $('hint').textContent = 'Nothing could be drawn for this layout.';
+      this.updateHint();
       $('fit').disabled = $('save').disabled = false;
-      this.status(`${file.name} · ${choice.name}`);
+      const items = [...new Set(scene.views.flatMap(view => view.items))];
+      const drawn = items.filter(item => item.shapes.length).length;
+      this.status(`${file.name} · ${choice.name} · ${drawn} of ${items.length} objects drawn · ${scene.views.length - 1} viewports`);
     } catch (error) {
       console.error(error);
       report.add(`Could not open ${file.name}: ${error.message}`);

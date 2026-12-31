@@ -25,7 +25,8 @@
   .list .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .muted { color: #777; }
   .swatch { width: 10px; height: 10px; border: 1px solid #888; flex: none; }
-  .tools { display: flex; gap: 6px; padding: 6px 10px; }
+  .tools { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 10px; }
+  button[aria-pressed="true"] { background: #cfe2ff; }
   #stage { position: relative; min-width: 0; background: #1e2126; }
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
   #hint { position: absolute; inset: 0; display: grid; place-items: center; color: #aab; pointer-events: none; text-align: center; }
@@ -51,7 +52,7 @@
 <main>
   <aside>
     <h2>Layers</h2>
-    <div class="tools"><button id="showAll">Show all</button><button id="hideAll">Hide all</button></div>
+    <div class="tools"><button id="showAll">Show all</button><button id="hideAll">Hide all</button><button id="filterEmpty" aria-pressed="false" title="List only layers that have objects">Hide empty</button></div>
     <ul class="list" id="layers"></ul>
   </aside>
   <div id="stage"><canvas id="canvas"></canvas><div id="hint">Open a DWG file, or a DXF saved by this app.<br>Files stay on your computer.</div></div>
@@ -714,7 +715,7 @@ const element = (tag, props = {}, ...children) => {
 };
 
 class LayerPanel {
-  constructor(list, { onToggle, onSelect }) { Object.assign(this, { list, onToggle, onSelect, layers: [], selected: null }); }
+  constructor(list, { onToggle, onSelect }) { Object.assign(this, { list, onToggle, onSelect, layers: [], selected: null, hideEmpty: false }); }
 
   show(layers) {
     this.layers = [...layers.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
@@ -728,8 +729,16 @@ class LayerPanel {
     this.onToggle();
   }
 
+  /** Only shortens the list; the drawing does not change. */
+  toggleEmpty() {
+    this.hideEmpty = !this.hideEmpty;
+    this.render();
+    return this.hideEmpty;
+  }
+
   render() {
-    this.list.replaceChildren(...this.layers.map(layer => {
+    const listed = this.hideEmpty ? this.layers.filter(layer => layer.items.length) : this.layers;
+    this.list.replaceChildren(...listed.map(layer => {
       const box = element('input', { type: 'checkbox', checked: layer.visible, title: 'Show or hide' });
       box.addEventListener('click', e => e.stopPropagation());
       box.addEventListener('change', () => { layer.visible = box.checked; this.onToggle(); });
@@ -807,6 +816,7 @@ class App {
     $('save').addEventListener('click', () => this.save());
     $('showAll').addEventListener('click', () => this.layers.setAll(true));
     $('hideAll').addEventListener('click', () => this.layers.setAll(false));
+    $('filterEmpty').addEventListener('click', e => e.target.setAttribute('aria-pressed', this.layers.toggleEmpty()));
     $('layoutDialog').addEventListener('cancel', e => e.preventDefault());
   }
 
